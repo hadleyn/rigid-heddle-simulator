@@ -1,11 +1,14 @@
 {
   "name": "rigid-heddle-simulator",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
-  "description": "Two-shaft rigid heddle weaving simulator. No build step: serve the folder and open index.html.",
+  "description": "Two-shaft rigid heddle weaving simulator. Open index.html in a browser; no server needed.",
   "scripts": {
-    "test": "node --test test/*.test.js",
-    "serve": "python3 -m http.server 8000"
+    "build": "esbuild js/app.js --bundle --format=iife --target=es2022 --outfile=dist/app.js --log-level=warning",
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }

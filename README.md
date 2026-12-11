@@ -6,22 +6,26 @@ Designs autosave in your browser's local storage.
 
 ## Running it
 
-There is no build step. ES modules need a web server (opening `index.html` from disk will not load them):
+Open `index.html` in a browser. No server and no install are needed: the page loads one prebuilt script, `dist/app.js`.
+
+If you change anything under `js/`, rebuild that script (needs Node 20+ and one `npm install`):
 
 ```
-npm run serve     # python3 -m http.server 8000, then open http://localhost:8000
-npm test          # unit tests for the model and weaving engine (Node 20+)
+npm install
+npm run build     # bundles js/app.js and Stimulus into dist/app.js
+npm test          # unit tests for the model and weaving engine
 ```
 
-It also runs as-is on GitHub Pages.
+`dist/app.js` is committed, so GitHub Pages and anyone who clones the repo can use the app without building. Browsers will not load ES modules from a `file://` address, which is why the source is bundled into a classic script.
 
 ## How it is organized
 
-The page is one HTML document. Behavior is split into plain classes and thin [Stimulus](https://stimulus.hotwired.dev) controllers. Stimulus is vendored in `vendor/`, so nothing loads from a CDN except the fonts.
+The page is one HTML document. Behavior is split into plain classes and thin [Stimulus](https://stimulus.hotwired.dev) controllers. Stimulus is vendored in `vendor/` and bundled in, so nothing loads from a CDN except the fonts.
 
 ```
 index.html                 markup, with data-controller / data-action / data-*-target attributes
 css/app.css
+dist/app.js                 built bundle of everything under js/ (generated; do not edit)
 js/app.js                  creates the Studio, registers the controllers, starts Stimulus
 js/studio.js               application layer: owns the design and weaver, runs commands, announces changes
 js/models/                 no DOM code, unit tested
