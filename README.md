@@ -1,6 +1,6 @@
 # Rigid heddle simulator
 
-A single-page weaving simulator for a two-shaft rigid heddle loom. Build the warp from color blocks and repeating stripes, then throw weft picks by hand or run an animated weft sequence and watch plain-weave cloth form. Undo and redo picks, and change ends and picks per inch.
+A single-page weaving simulator for a two-shaft rigid heddle loom. Build the warp from color blocks and repeating stripes, then throw weft picks by hand or run an animated weft sequence and watch plain-weave cloth form. Undo and redo picks, change ends and picks per inch, and export the cloth as a PNG.
 
 Designs autosave in your browser's local storage.
 
@@ -37,7 +37,7 @@ js/models/                 no DOM code, unit tested
   design.js                  everything above in one object; JSON save and load, example designs
   design-store.js            localStorage wrapper
   view-settings.js           zoom, fit, yarn texture, speed
-js/render/                 canvas drawing (cloth-renderer.js, sprite-cache.js, shapes.js)
+js/render/                 canvas drawing for the screen and for PNG export (cloth-renderer.js, sprite-cache.js, shapes.js)
 js/controllers/            one Stimulus controller per part of the page
 js/data/presets.js         the example designs
 test/                      node:test unit tests

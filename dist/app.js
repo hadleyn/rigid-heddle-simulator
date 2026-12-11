@@ -2630,9 +2630,13 @@
   // js/render/cloth-renderer.js
   var MARGIN = { left: 50, right: 24, top: 30, heddle: 26, gap: 8, bottom: 40 };
   var INK = "rgba(230,236,240,.72)";
+  var DEFAULT_BED = "#24272b";
   var WARP_OVER = 0;
   var WEFT_OVER = 1;
   var NOT_THROWN = 2;
+  var EXPORT_LOGICAL_SCALE = 100;
+  var EXPORT_MAX_SIDE = 8e3;
+  var EXPORT_MAX_PIXELS = 4e7;
   var ClothRenderer = class {
     metrics = null;
     #canvas;
@@ -2642,6 +2646,8 @@
     #dpr = 1;
     #frame = null;
     // what hit testing needs from the last render
+    // `viewport` is the scrolling element the canvas sits in. A renderer made only for
+    // exportImage can pass a detached canvas and null.
     constructor(canvas, viewport) {
       this.#canvas = canvas;
       this.#viewport = viewport;
@@ -2651,15 +2657,29 @@
       this.#sprites.clear();
     }
     /* ---- layout ---- */
-    #layout(design, pending) {
-      const { loom, view } = design;
+    // Sizes and positions for `rowCount` picks at `scale` pixels per inch. With the loom, there is room
+    // for the unwoven warp, the heddle and the dimension labels; without it, the cloth fills the image.
+    #metrics(design, rowCount, scale, { withLoom, minHeight = 0 }) {
+      const { loom } = design;
       const ends = Math.max(1, design.warpThreads.length);
-      const available = Math.max(220, this.#viewport.clientWidth - MARGIN.left - MARGIN.right);
-      const scale = view.fit ? clamp(available / (ends / loom.epi), 12, 260) : view.zoom;
       const cellW = scale / loom.epi;
       const cellH = scale / loom.ppi;
+      if (!withLoom) {
+        return {
+          ends,
+          scale,
+          cellW,
+          cellH,
+          unwoven: 0,
+          rows: rowCount,
+          x0: 0,
+          heddleY: 0,
+          clothY: 0,
+          width: ends * cellW,
+          height: Math.max(minHeight, rowCount * cellH)
+        };
+      }
       const unwoven = clamp(scale * 0.8, 44, 120);
-      const rows = design.cloth.length + (pending ? 1 : 0);
       const heddleY = MARGIN.top + unwoven;
       const clothY = heddleY + MARGIN.heddle + MARGIN.gap;
       return {
@@ -2668,12 +2688,21 @@
         cellW,
         cellH,
         unwoven,
-        rows,
+        rows: rowCount,
+        x0: MARGIN.left,
         heddleY,
         clothY,
         width: Math.ceil(MARGIN.left + ends * cellW + MARGIN.right),
-        height: Math.ceil(Math.max(this.#viewport.clientHeight, clothY + rows * cellH + MARGIN.bottom))
+        height: Math.ceil(Math.max(minHeight, clothY + rowCount * cellH + MARGIN.bottom))
       };
+    }
+    #screenMetrics(design, pending) {
+      const { loom, view } = design;
+      const ends = Math.max(1, design.warpThreads.length);
+      const available = Math.max(220, this.#viewport.clientWidth - MARGIN.left - MARGIN.right);
+      const scale = view.fit ? clamp(available / (ends / loom.epi), 12, 260) : view.zoom;
+      const rows = design.cloth.length + (pending ? 1 : 0);
+      return this.#metrics(design, rows, scale, { withLoom: true, minHeight: this.#viewport.clientHeight });
     }
     #resize({ width, height }) {
       let dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -2689,42 +2718,82 @@
       this.#canvas.style.width = `${width}px`;
       this.#canvas.style.height = `${height}px`;
     }
-    /* ---- drawing ---- */
+    #bed() {
+      return getComputedStyle(this.#canvas).getPropertyValue("--bed").trim() || DEFAULT_BED;
+    }
+    /* ---- on screen ---- */
     // `pending` is the Weaver's current pick, if any. `nextShed` decides which ends are shown raised.
     render({ design, pending, nextShed, hoverRow = -1 }) {
-      const m = this.#layout(design, pending);
+      const m = this.#screenMetrics(design, pending);
       this.metrics = m;
       this.#resize(m);
+      this.#frame = { pending: Boolean(pending), picks: design.cloth.length };
       const g = this.#ctx;
       g.setTransform(this.#dpr, 0, 0, this.#dpr, 0, 0);
+      this.#paintScene(g, this.#sprites, m, { design, pending, nextShed, hoverRow, withLoom: true, bed: this.#bed() });
+      this.#canvas.setAttribute("aria-label", `Woven cloth preview: ${m.ends} ends, ${design.cloth.length} picks`);
+      return m;
+    }
+    /* ---- to an image ---- */
+    // Draws the woven cloth to a new canvas and returns { canvas, pxPerInch, reduced }, or null if
+    // there is nothing to draw. `withLoom` adds the unwoven warp, the heddle and the size labels.
+    // The picture shrinks if the requested size would be larger than browsers can make.
+    exportImage(design, { pxPerInch = 200, withLoom = false } = {}) {
+      const rows = design.cloth.length;
+      if (!rows || !design.warpThreads.length) return null;
+      const m = this.#metrics(design, rows, EXPORT_LOGICAL_SCALE, { withLoom });
+      const wanted = pxPerInch / EXPORT_LOGICAL_SCALE;
+      const ratio = Math.min(
+        wanted,
+        EXPORT_MAX_SIDE / m.width,
+        EXPORT_MAX_SIDE / m.height,
+        Math.sqrt(EXPORT_MAX_PIXELS / (m.width * m.height))
+      );
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(m.width * ratio));
+      canvas.height = Math.max(1, Math.round(m.height * ratio));
+      const g = canvas.getContext("2d");
+      g.setTransform(ratio, 0, 0, ratio, 0, 0);
+      const sprites = new SpriteCache();
+      sprites.setPixelRatio(ratio);
+      this.#paintScene(g, sprites, m, {
+        design,
+        pending: null,
+        nextShed: design.cloth.nextShed(),
+        hoverRow: -1,
+        withLoom,
+        bed: this.#bed()
+      });
+      return { canvas, pxPerInch: ratio * EXPORT_LOGICAL_SCALE, reduced: ratio < wanted - 1e-6 };
+    }
+    /* ---- painting ---- */
+    #paintScene(g, sprites, m, { design, pending, nextShed, hoverRow, withLoom, bed }) {
       g.imageSmoothingEnabled = true;
       g.font = '12px "IBM Plex Mono", monospace';
       g.textBaseline = "middle";
-      const bed = getComputedStyle(this.#canvas).getPropertyValue("--bed").trim() || "#24272b";
       g.fillStyle = bed;
       g.fillRect(0, 0, m.width, m.height);
-      this.#frame = { pending: Boolean(pending), picks: design.cloth.length };
       if (!design.warpThreads.length) {
         g.fillStyle = INK;
         g.textAlign = "center";
         g.fillText("Add a block or stripe to the warp to begin.", m.width / 2, 60);
-        return m;
+        return;
       }
       const { palette, loom, view } = design;
       const warpColors = design.warpThreads.map((id) => palette.colorOf(id));
       const rows = this.#rowsNewestFirst(design, pending);
       const grid = this.#buildGrid(loom, rows, m.ends, pending);
-      const cx = { g, m, loom, palette, view, warpColors, rows, grid, bed };
-      this.#paintUnwoven(cx);
-      this.#paintHeddle(cx, nextShed);
+      const cx = { g, sprites, m, loom, palette, view, warpColors, rows, grid, bed };
+      if (withLoom) {
+        this.#paintUnwoven(cx);
+        this.#paintHeddle(cx, nextShed);
+      }
       this.#paintUnderYarn(cx);
       this.#paintWeftRuns(cx);
       this.#paintWarpRuns(cx);
       if (pending) this.#paintShuttle(cx, pending);
       if (hoverRow > 0 && hoverRow < design.cloth.length) this.#paintHover(cx, hoverRow, pending);
-      this.#paintDimensions(cx);
-      this.#canvas.setAttribute("aria-label", `Woven cloth preview: ${m.ends} ends, ${design.cloth.length} picks`);
-      return m;
+      if (withLoom) this.#paintDimensions(cx);
     }
     #rowsNewestFirst(design, pending) {
       const rows = [];
@@ -2751,16 +2820,16 @@
       }
       return grid;
     }
-    #paintUnwoven({ g, m, view, warpColors, loom }) {
+    #paintUnwoven({ g, sprites, m, view, warpColors, loom }) {
       const warpWidth = m.cellW * loom.warpFill;
       for (let i = 0; i < m.ends; i++) {
-        const x = MARGIN.left + i * m.cellW + (m.cellW - warpWidth) / 2;
+        const x = m.x0 + i * m.cellW + (m.cellW - warpWidth) / 2;
         const length = m.unwoven + 6;
-        g.drawImage(this.#sprites.get(warpColors[i], true, warpWidth, length, view.texture), x, MARGIN.top, warpWidth, length);
+        g.drawImage(sprites.get(warpColors[i], true, warpWidth, length, view.texture), x, MARGIN.top, warpWidth, length);
       }
     }
     #paintHeddle({ g, m, loom, warpColors }, nextShed) {
-      const x = MARGIN.left - 10;
+      const x = m.x0 - 10;
       const width = m.ends * m.cellW + 20;
       const wood = g.createLinearGradient(0, m.heddleY, 0, m.heddleY + MARGIN.heddle);
       wood.addColorStop(0, "#b08a5c");
@@ -2776,7 +2845,7 @@
       const detailed = m.cellW >= 5;
       const radius = Math.min(m.cellW * 0.3, 5.5);
       for (let i = 0; i < m.ends; i++) {
-        const cx = MARGIN.left + i * m.cellW + m.cellW / 2;
+        const cx = m.x0 + i * m.cellW + m.cellW / 2;
         if (detailed) {
           if (loom.isHole(i)) {
             g.beginPath();
@@ -2798,7 +2867,7 @@
         if (loom.warpOver(i, nextShed)) {
           g.fillStyle = "#59bcc7";
           const tick = detailed ? Math.max(2, m.cellW * 0.44) : Math.max(1, m.cellW);
-          g.fillRect(detailed ? cx - tick / 2 : MARGIN.left + i * m.cellW, m.heddleY - 3, tick, 2.5);
+          g.fillRect(detailed ? cx - tick / 2 : m.x0 + i * m.cellW, m.heddleY - 3, tick, 2.5);
         }
       }
     }
@@ -2813,7 +2882,7 @@
         for (let i = 0; i < m.ends; i++) {
           const cell = grid[r * m.ends + i];
           if (cell === NOT_THROWN) continue;
-          const x = MARGIN.left + i * m.cellW;
+          const x = m.x0 + i * m.cellW;
           if (cell === WARP_OVER) {
             g.fillStyle = weftColor;
             g.fillRect(x, weftY, m.cellW, weftHeight);
@@ -2825,7 +2894,7 @@
       }
     }
     // Pass 2: weft over warp, one segment per run of cells.
-    #paintWeftRuns({ g, m, loom, palette, view, rows, grid }) {
+    #paintWeftRuns({ g, sprites, m, loom, palette, view, rows, grid }) {
       const weftHeight = m.cellH * loom.weftFill;
       for (let r = 0; r < rows.length; r++) {
         const y = m.clothY + r * m.cellH + (m.cellH - weftHeight) / 2;
@@ -2839,16 +2908,16 @@
           let j = i;
           while (j < m.ends && grid[r * m.ends + j] === WEFT_OVER) j++;
           const w = (j - i) * m.cellW;
-          g.drawImage(this.#sprites.get(color, false, w, weftHeight, view.texture), MARGIN.left + i * m.cellW, y, w, weftHeight);
+          g.drawImage(sprites.get(color, false, w, weftHeight, view.texture), m.x0 + i * m.cellW, y, w, weftHeight);
           i = j;
         }
       }
     }
     // Pass 3: warp over weft. Cells the shuttle has not reached count as warp, so the ends stay straight.
-    #paintWarpRuns({ g, m, loom, view, warpColors, rows, grid }) {
+    #paintWarpRuns({ g, sprites, m, loom, view, warpColors, rows, grid }) {
       const warpWidth = m.cellW * loom.warpFill;
       for (let i = 0; i < m.ends; i++) {
-        const x = MARGIN.left + i * m.cellW + (m.cellW - warpWidth) / 2;
+        const x = m.x0 + i * m.cellW + (m.cellW - warpWidth) / 2;
         let r = 0;
         while (r < rows.length) {
           if (grid[r * m.ends + i] === WEFT_OVER) {
@@ -2858,14 +2927,14 @@
           let q = r;
           while (q < rows.length && grid[q * m.ends + i] !== WEFT_OVER) q++;
           const h = (q - r) * m.cellH;
-          g.drawImage(this.#sprites.get(warpColors[i], true, warpWidth, h, view.texture), x, m.clothY + r * m.cellH, warpWidth, h);
+          g.drawImage(sprites.get(warpColors[i], true, warpWidth, h, view.texture), x, m.clothY + r * m.cellH, warpWidth, h);
           r = q;
         }
       }
     }
     #paintShuttle({ g, m, palette }, pending) {
       const front = pending.progress * m.ends;
-      const x = pending.direction > 0 ? MARGIN.left + front * m.cellW : MARGIN.left + (m.ends - front) * m.cellW;
+      const x = pending.direction > 0 ? m.x0 + front * m.cellW : m.x0 + (m.ends - front) * m.cellW;
       const w = clamp(m.cellW * 3, 22, 48);
       const h = clamp(m.cellH * 1.15, 9, 18);
       const y = m.clothY + m.cellH / 2 - h / 2;
@@ -2883,7 +2952,7 @@
     #paintHover({ g, m }, hoverRow, pending) {
       const r = hoverRow + (pending ? 1 : 0);
       const y = m.clothY + r * m.cellH;
-      const left = MARGIN.left;
+      const left = m.x0;
       const width = m.ends * m.cellW;
       g.fillStyle = "rgba(235,90,70,.30)";
       g.fillRect(left - 4, m.clothY, width + 8, y - m.clothY);
@@ -2908,7 +2977,7 @@
       g.strokeStyle = INK;
       g.fillStyle = INK;
       g.lineWidth = 1;
-      const left = MARGIN.left;
+      const left = m.x0;
       const right = left + m.ends * m.cellW;
       const y = 14;
       g.beginPath();
@@ -2958,7 +3027,7 @@
       const rect = this.#canvas.getBoundingClientRect();
       const x = clientX - rect.left;
       const y = clientY - rect.top;
-      if (x < MARGIN.left - 6 || x > MARGIN.left + m.ends * m.cellW + 6 || y < m.clothY) return -1;
+      if (x < m.x0 - 6 || x > m.x0 + m.ends * m.cellW + 6 || y < m.clothY) return -1;
       const row = Math.floor((y - m.clothY) / m.cellH) - (this.#frame.pending ? 1 : 0);
       return row >= 0 && row < this.#frame.picks ? row : -1;
     }
@@ -3019,6 +3088,69 @@
       if (row <= 0) return;
       this.#hoverRow = -1;
       this.studio.unweaveNewest(row);
+    }
+  };
+
+  // js/controllers/export_controller.js
+  var FILE_NAME = "rigid-heddle-cloth.png";
+  var export_controller_default = class extends StudioController {
+    static targets = ["size", "loom", "preview", "image", "hint"];
+    #previewUrl = null;
+    disconnect() {
+      this.#revokePreview();
+      super.disconnect();
+    }
+    async save() {
+      const made = await this.#make();
+      if (!made) return;
+      const link = document.createElement("a");
+      link.href = this.#previewUrl;
+      link.download = FILE_NAME;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      this.studio.say(`Exported ${FILE_NAME}, ${made.width} \xD7 ${made.height} px.`);
+    }
+    async copy() {
+      const made = await this.#make();
+      if (!made) return;
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": made.blob })]);
+        this.studio.say("Copied the image. Paste it into a document or message.");
+      } catch {
+        this.studio.say("This page cannot use the clipboard here. Right-click or long-press the preview to save the image.");
+      }
+    }
+    async #make() {
+      const renderer = new ClothRenderer(document.createElement("canvas"), null);
+      const out = renderer.exportImage(this.design, {
+        pxPerInch: Number(this.sizeTarget.value),
+        withLoom: this.loomTarget.checked
+      });
+      if (!out) {
+        this.studio.say("Weave some picks first, then export.");
+        return null;
+      }
+      const blob = await new Promise((resolve) => out.canvas.toBlob(resolve, "image/png"));
+      if (!blob) {
+        this.studio.say("The browser could not make that image. Try a smaller size.");
+        return null;
+      }
+      const made = { blob, width: out.canvas.width, height: out.canvas.height };
+      this.#showPreview(blob, out, made);
+      return made;
+    }
+    #showPreview(blob, out, { width, height }) {
+      this.#revokePreview();
+      this.#previewUrl = URL.createObjectURL(blob);
+      this.imageTarget.src = this.#previewUrl;
+      this.imageTarget.alt = `Exported cloth, ${width} by ${height} pixels`;
+      this.hintTarget.textContent = `${width} \xD7 ${height} px at ${Math.round(out.pxPerInch)} px per inch.` + (out.reduced ? " Reduced from the size you chose to stay within browser limits." : "");
+      this.previewTarget.hidden = false;
+    }
+    #revokePreview() {
+      if (this.#previewUrl) URL.revokeObjectURL(this.#previewUrl);
+      this.#previewUrl = null;
     }
   };
 
@@ -4481,6 +4613,7 @@
   application.studio = new Studio({ store: new DesignStore(), scheduler });
   application.register("chip", chip_controller_default);
   application.register("cloth", cloth_controller_default);
+  application.register("export", export_controller_default);
   application.register("loom", loom_controller_default);
   application.register("picker", picker_controller_default);
   application.register("presets", presets_controller_default);

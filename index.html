@@ -113,6 +113,28 @@
         <label>Zoom <input type="range" min="12" max="260" step="2" value="60" disabled data-view-target="zoom" data-action="input->view#setZoom"><output data-view-target="zoomOut">60 px/in</output></label>
       </div>
     </section>
+
+    <section class="card" aria-labelledby="h-export" data-controller="export">
+      <h2 id="h-export">Export image</h2>
+      <div class="opts" style="margin-top:0">
+        <label>Size
+          <select data-export-target="size">
+            <option value="100">Standard, 100 px/in</option>
+            <option value="200" selected>High, 200 px/in</option>
+            <option value="300">Print, 300 px/in</option>
+          </select></label>
+        <label><input type="checkbox" data-export-target="loom"> Include heddle and warp</label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button type="button" class="btn primary" data-action="export#save">Save PNG</button>
+        <button type="button" class="btn" data-action="export#copy">Copy image</button>
+      </div>
+      <div class="export-preview" data-export-target="preview" hidden>
+        <img data-export-target="image" alt="Exported cloth">
+        <p class="muted small-text" data-export-target="hint"></p>
+        <p class="muted small-text">If no file downloads (an embedded viewer can block it), right-click or long-press the preview to save it.</p>
+      </div>
+    </section>
   </aside>
 
   <main class="main" data-controller="weaving" data-action="keydown@document->weaving#shortcut">
